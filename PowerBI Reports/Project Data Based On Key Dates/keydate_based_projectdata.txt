@@ -1,0 +1,120 @@
+Create materialized view keydate_based_projectdata as
+with project_base as (
+	SELECT 
+		* 
+	from content
+	where contenttype = 'PROJECT' and contentstatus = 'PUBLISHED'
+),
+tags as (
+	select 
+		ctag.content_id, string_agg(m2.value, ', ' ) as tags
+	from content_tag as ctag
+	inner join maintainable m on m.id = ctag.tag_id
+	inner join maintainable_maintainabletranslation mm on m.id = mm.maintainable_id
+	inner join maintainabletranslation m2 on mm.translations_id = m2.id 
+	where m2.translationlanguage = 'en'
+	group by ctag.content_id
+),
+capacity as (
+	select 
+		project_id, string_agg(concat(maintainable.value, ' ', capacityvalue, ' ', capacityunit), ', ') as final
+	from project_projectcapacity
+	join projectcapacity on project_projectcapacity.projectcapacity_id = projectcapacity.id
+	join (
+		select 
+			maintainable_id, value 
+		from maintainable_maintainabletranslation
+		join maintainabletranslation on maintainabletranslation.id = maintainable_maintainabletranslation.translations_id 
+		where translationlanguage = 'en'
+	)maintainable on maintainable.maintainable_id = projectcapacity.tag_id
+	group by project_id
+),
+company_country as (
+    select 
+        cg.content_id,
+        string_agg(DISTINCT
+            case 
+                when g.geographic_area_type in ('LOCALITIES','LOCALITY') then
+                    case 
+                        when gparent.geographic_area_type in ('LOCALITIES','LOCALITY') then gparent.parent_keywork
+                        else gparent.keywork
+                    end
+                else g.keywork
+            end, ', ') as country
+    from content_geographicarea cg
+    inner join geographic_area g on g.keywork = cg.geographicarea
+    left join geographic_area gparent on gparent.keywork = g.parent_keywork
+    group by cg.content_id
+),
+key_dates as (
+	select 
+		project_id,
+		max(case value when 'ENVIRONMENTAL_SOCIAL_APPROVAL' then keydate end) as environmental_and_social_approval,
+		max(case value when 'START_OF_MAIN_CONTRACTOR_TENDERING' then keydate end) as start_of_main_contractor_tendering,
+		max(case value when 'START_OF_DETAILED_ENGINEERING' then keydate end) as start_of_detailed_engineering,
+		max(case value when 'START_OF_CONSTRUCTION' then keydate end) as start_of_construction,
+		max(case value when 'END_OF_CONSTRUCTION' then keydate end) as end_of_construction
+	from (select * from projectkeydate where value in ('ENVIRONMENTAL_SOCIAL_APPROVAL', 'START_OF_MAIN_CONTRACTOR_TENDERING', 'START_OF_DETAILED_ENGINEERING', 'START_OF_CONSTRUCTION', 'END_OF_CONSTRUCTION'))projectkeydate
+	join project_projectkeydate on projectkeydate.id = project_projectkeydate.projectkeydate_id
+	group by project_id
+),
+project_stages as (
+	SELECT
+	    project_id,
+	    string_agg(DISTINCT substage, ', ') AS stages,
+	    string_agg(DISTINCT CASE WHEN current = TRUE THEN substage END, ', ') AS current_stages,
+		string_agg(DISTINCT
+				case  
+					when (projectstage.current = TRUE) AND (substage ILIKE 'ANNOUNCED'
+						OR substage ILIKE 'EXPLORATION'
+						OR substage ILIKE 'ADVANCED_EXPLORATION') then 'Early Works'
+					when (projectstage.current = TRUE) AND (substage ILIKE 'IN_PRODUCTION_UNDER_DEVELOPMENT'
+						OR substage ILIKE 'IN_OPERATION') then 'Operation'
+					when (projectstage.current = TRUE) AND (substage ILIKE 'CONSTRUCTION_DEVELOPMENT'
+						OR substage ILIKE 'RAMPUP_COMMISSIONING') then 'Construction'
+					when (projectstage.current = TRUE) AND (substage ILIKE 'DESIGN_FEASIBILITY_AND_BASIC_ENGINEERING'
+						OR substage ILIKE 'ENVIRONMENTAL_AND_SOCIAL_EVALUATION'
+						OR substage ILIKE 'MAIN_CONTRACTOR_TENDERING'
+						OR substage ILIKE 'MAIN_CONTRACTOR_PRE_TENDERING'
+						OR substage ILIKE 'AWAITING_CONSTRUCTION_DECISION'
+						OR substage ILIKE 'DETAILED_ENGINEERING') then 'Planning'
+				end
+		, ', ') as main_stages
+	FROM project_projectstage
+	JOIN projectstage ON projectstage_id = id
+	GROUP BY project_id
+)
+select
+	project.id as project_id, project_base.permalink as project_permalink, 
+	contenttranslation.title as project_name, COALESCE(project.status, 'BLANK') as project_status, 
+	COALESCE(project_stages.current_stages, '') as current_stages,
+	COALESCE(project_stages.main_stages, '') as main_stages,
+	COALESCE(project_stages.stages, '') as project_stages, 
+	COALESCE(array_to_string(project_base.sectors, ','), '') as sector, 
+	COALESCE(company_country.country, '') as project_country, COALESCE(project_base.importdate::text, '') as project_importdate, COALESCE(project_base.latitude, 0) as latitude,
+	COALESCE(project_base.longitude, 0) as longitude, project_base.publicationdate, 
+	project_base.revisiondate, DATE_PART('year', AGE(CURRENT_DATE, revisiondate)) * 12 + DATE_PART('month', AGE(CURRENT_DATE, revisiondate)) AS months_since_revision,
+	COALESCE(project_base.lastchangedate::text,'') as lastchangedate, 
+	COALESCE(project.amount::text, '') as capex, COALESCE(project.lifespan::text, '') as lifespan, 
+	COALESCE(project.ownershiptype, '') as property_type, COALESCE(project.startdate::text, '') as startdate, 
+	COALESCE(project.sitetype, '') as development_type,
+	COALESCE(tags.tags, '') as topics, COALESCE(capacity.final, '') as project_type_and_capacity,
+	COALESCE(key_dates.environmental_and_social_approval::text, '') as environmental_and_social_approval, 
+	COALESCE(key_dates.start_of_main_contractor_tendering::text, '') as start_of_main_contractor_tendering,
+	COALESCE(key_dates.start_of_detailed_engineering::text, '') as start_of_detailed_engineering, 
+	COALESCE(key_dates.start_of_construction::text, '') as start_of_construction,
+	COALESCE(key_dates.end_of_construction::text, '') as end_of_construction 
+--select count(*)
+from project_base
+join (SELECT * from project where isgroup = false)project on project.id = project_base.id
+join (
+	select 
+		row_number() over(partition by content_id order by id desc) as rowno, content_id, title
+	from (select id, title from contenttranslation where translationlevel = 'ORIGINAL')contenttranslation
+	JOIN content_contenttranslation on contenttranslation.id = content_contenttranslation.translations_id
+)contenttranslation on project_base.id = contenttranslation.content_id and rowno = 1
+left join tags on tags.content_id = project_base.id
+left join capacity on capacity.project_id = project.id
+left join company_country on company_country.content_id = project_base.id
+left join key_dates on key_dates.project_id = project.id
+left join project_stages on project_stages.project_id = project.id

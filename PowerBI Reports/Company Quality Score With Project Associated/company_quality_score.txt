@@ -1,0 +1,183 @@
+CREATE MATERIALIZED VIEW mv_company_quality_score AS
+with company_base as (
+    select * 
+    from content 
+    where contenttype = 'COMPANY' and contentstatus = 'PUBLISHED' and id in (
+        select related_id 
+        from relatedcontent 
+        where content_id in (select id from content where contenttype = 'PROJECT' and id in (select id from project where status in ('ACTIVE', 'SUSPENDED')))
+    )
+),
+company_country as (
+    select 
+        cg.content_id,
+        string_agg(DISTINCT
+            case 
+                when g.geographic_area_type in ('LOCALITIES','LOCALITY') then
+                    case 
+                        when gparent.geographic_area_type in ('LOCALITIES','LOCALITY') then gparent.parent_keywork
+                        else gparent.keywork
+                    end
+                else g.keywork
+            end, ', ') as country
+    from content_geographicarea cg
+    inner join geographic_area g on g.keywork = cg.geographicarea
+    left join geographic_area gparent on gparent.keywork = g.parent_keywork
+    group by cg.content_id
+),
+company_phone as (
+    select distinct on (cci.company_id)
+        cci.company_id,
+        concat(ci.countryprefix, ci.phonenumber, ci.extensionnumber) as phone
+    from company_contactinfo cci
+    inner join contactinfo ci on ci.id = cci.contactinfo_id
+    where ci.contactinfotype = 'PHONE' and ci.phonenumber is not null
+    order by cci.company_id, ci.id desc
+),
+company_email as (
+    select distinct on (cci.company_id)
+        cci.company_id,
+        ci.email
+    from company_contactinfo cci
+    inner join contactinfo ci on ci.id = cci.contactinfo_id
+    where ci.contactinfotype = 'EMAIL' and ci.email is not null
+    order by cci.company_id, ci.id desc
+),
+company_areas as (
+    select 
+        content_id,
+        bool_or(positionarea = 'COMPANY_AREA_ENGINEERING' and current) as COMPANY_AREA_ENGINEERING,
+        bool_or(positionarea = 'COMPANY_AREA_PROJECT' and current) as COMPANY_AREA_PROJECT,
+        bool_or(positionarea = 'COMPANY_AREA_PROCUREMENT_PURCHASING' and current) as COMPANY_AREA_PROCUREMENT_PURCHASING,
+        bool_or(positionarea = 'COMPANY_AREA_SUPPLY_CHAIN_LOGISTICS' and current) as COMPANY_AREA_SUPPLY_CHAIN_LOGISTICS,
+        bool_or(positionarea = 'COMPANY_AREA_GENERAL_MANAGEMENT' and current) as COMPANY_AREA_GENERAL_MANAGEMENT,
+        bool_or(positionarea = 'COMPANY_AREA_LEGAL' and current) as COMPANY_AREA_LEGAL,
+        bool_or(positionarea = 'COMPANY_AREA_FINANCE' and current) as COMPANY_AREA_FINANCE,
+        bool_or(positionarea = 'COMPANY_AREA_OPERATION_AND_MAINTENANCE' and current) as COMPANY_AREA_OPERATION_AND_MAINTENANCE
+    from relatedcontent
+    group by content_id
+),
+company_area_contact as (
+    SELECT 
+	    content_id,
+	    -- Engineering role
+	    BOOL_OR(positionarea = 'COMPANY_AREA_ENGINEERING' AND email IS NOT NULL) AS COMPANY_AREA_ENGINEERING_EMAIL,
+	    BOOL_OR(positionarea = 'COMPANY_AREA_ENGINEERING' AND phonenumber IS NOT NULL) AS COMPANY_AREA_ENGINEERING_PHONE,
+	
+	    -- Project role
+	    BOOL_OR(positionarea = 'COMPANY_AREA_PROJECT' AND email IS NOT NULL) AS COMPANY_AREA_PROJECT_EMAIL,
+	    BOOL_OR(positionarea = 'COMPANY_AREA_PROJECT' AND phonenumber IS NOT NULL) AS COMPANY_AREA_PROJECT_PHONE,
+	
+	    -- Procurement role
+	    BOOL_OR(positionarea = 'COMPANY_AREA_PROCUREMENT_PURCHASING' AND email IS NOT NULL) AS COMPANY_AREA_PROCUREMENT_PURCHASING_EMAIL,
+	    BOOL_OR(positionarea = 'COMPANY_AREA_PROCUREMENT_PURCHASING' AND phonenumber IS NOT NULL) AS COMPANY_AREA_PROCUREMENT_PURCHASING_PHONE,
+	
+	    -- Supply chain role
+	    BOOL_OR(positionarea = 'COMPANY_AREA_SUPPLY_CHAIN_LOGISTICS' AND email IS NOT NULL) AS COMPANY_AREA_SUPPLY_CHAIN_LOGISTICS_EMAIL,
+	    BOOL_OR(positionarea = 'COMPANY_AREA_SUPPLY_CHAIN_LOGISTICS' AND phonenumber IS NOT NULL) AS COMPANY_AREA_SUPPLY_CHAIN_LOGISTICS_PHONE,
+	
+	    -- General management role
+	    BOOL_OR(positionarea = 'COMPANY_AREA_GENERAL_MANAGEMENT' AND email IS NOT NULL) AS COMPANY_AREA_GENERAL_MANAGEMENT_EMAIL,
+	    BOOL_OR(positionarea = 'COMPANY_AREA_GENERAL_MANAGEMENT' AND phonenumber IS NOT NULL) AS COMPANY_AREA_GENERAL_MANAGEMENT_PHONE,
+	
+	    -- Legal role
+	    BOOL_OR(positionarea = 'COMPANY_AREA_LEGAL' AND email IS NOT NULL) AS COMPANY_AREA_LEGAL_EMAIL,
+	    BOOL_OR(positionarea = 'COMPANY_AREA_LEGAL' AND phonenumber IS NOT NULL) AS COMPANY_AREA_LEGAL_PHONE,
+	
+	    -- Finance role
+	    BOOL_OR(positionarea = 'COMPANY_AREA_FINANCE' AND email IS NOT NULL) AS COMPANY_AREA_FINANCE_EMAIL,
+	    BOOL_OR(positionarea = 'COMPANY_AREA_FINANCE' AND phonenumber IS NOT NULL) AS COMPANY_AREA_FINANCE_PHONE,
+	
+	    -- O&M role
+	    BOOL_OR(positionarea = 'COMPANY_AREA_OPERATION_AND_MAINTENANCE' AND email IS NOT NULL) AS COMPANY_AREA_OPERATION_AND_MAINTENANCE_EMAIL,
+	    BOOL_OR(positionarea = 'COMPANY_AREA_OPERATION_AND_MAINTENANCE' AND phonenumber IS NOT NULL) AS COMPANY_AREA_OPERATION_AND_MAINTENANCE_PHONE
+	
+	FROM (
+		SELECT 
+	        r.content_id, r.positionarea, co.contactinfotype,
+	        co.email, co.phonenumber
+	    FROM relatedcontent r
+	    INNER JOIN content c2 ON c2.id = r.related_id
+	    INNER JOIN person_contactinfo pc ON pc.person_id = c2.id
+	    INNER JOIN contactinfo co ON co.id = pc.contactinfo_id
+	    WHERE r.current
+	      AND co.contactinfotype IN ('PHONE', 'EMAIL')
+	)company_contacts
+	GROUP BY content_id
+),
+company_type as (
+	select 
+		ctag.content_id, string_agg(m2.value, ', ' ) as company_type
+	from content_tag as ctag
+	inner join maintainable m on m.id = ctag.tag_id
+	inner join maintainable_maintainabletranslation mm on m.id = mm.maintainable_id
+	inner join maintainabletranslation m2 on mm.translations_id = m2.id 
+	where m2.translationlanguage = 'en'and m.companytype
+	group by ctag.content_id
+),
+company_role as (
+	select ROW_NUMBER() OVER (
+	    PARTITION BY related_id
+	    ORDER BY CASE relatedcontenttype
+	        WHEN 'PROJECT_OWNER' THEN 1
+	        WHEN 'PROJECT_CONCESSIONAIR_OPERATOR' THEN 2
+	        WHEN 'PROJECT_MAIN_CONTRACTOR' THEN 3
+	        WHEN 'PROJECT_MAIN_WORKS' THEN 4
+	        WHEN 'PROJECT_CM' THEN 5
+	        WHEN 'PROJECT_FEED' THEN 6
+	        WHEN 'PROJECT_ADVANCED_ENG' THEN 7
+	        ELSE 8
+	    END
+	) AS rn,
+	case relatedcontenttype
+		when 'PROJECT_OWNER' then 'Owner'
+		when 'PROJECT_CONCESSIONAIR_OPERATOR' then 'Concessionair Operator'
+		when 'PROJECT_MAIN_CONTRACTOR' then 'Main Contractor'
+		when 'PROJECT_MAIN_WORKS' then 'Main Works'
+		when 'PROJECT_CM' then 'Construction Management'
+		when 'PROJECT_FEED' then 'FEED Eng'
+		when 'PROJECT_ADVANCED_ENG' then 'Advanced Eng'
+		else '' end as company_role, related_id as company_content_id 
+	from relatedcontent 
+	where relatedcontenttype in ('PROJECT_OWNER','PROJECT_CONCESSIONAIR_OPERATOR','PROJECT_MAIN_CONTRACTOR','PROJECT_MAIN_WORKS','PROJECT_FEED','PROJECT_ADVANCED_ENG') 
+)
+select 
+    c.id as company_content_id,
+    c.permalink as company_permalink,
+    COALESCE(c.curationlevel,'') as curationlevel,
+    COALESCE(array_to_string(c.sectors, ','), '') as company_sectors,
+    max(COALESCE(ct.title,'')) as company_name,
+    COALESCE(cc.country,'') as company_country,
+    COALESCE(cp.phone,'') as company_phone,
+    COALESCE(ce.email,'') as company_email,
+	COALESCE(ctype.company_type, '') as company_type,
+	COALESCE(cr.company_role, '') as company_role,
+    COALESCE(ca.COMPANY_AREA_ENGINEERING, false) as engineering_area,
+	COALESCE(cac.COMPANY_AREA_ENGINEERING_EMAIL, false) as engineering_area_email,
+	COALESCE(cac.COMPANY_AREA_ENGINEERING_PHONE, false) as engineering_area_phone,
+    COALESCE(ca.COMPANY_AREA_PROJECT, false) as project_area,
+	COALESCE(cac.COMPANY_AREA_PROJECT_EMAIL, false) as project_area_email,
+	COALESCE(cac.COMPANY_AREA_PROJECT_PHONE, false) as project_area_phone,
+    COALESCE(ca.COMPANY_AREA_PROCUREMENT_PURCHASING, false) as procurement_purchasing_area,
+	COALESCE(cac.COMPANY_AREA_PROCUREMENT_PURCHASING_EMAIL, false) as procurement_purchasing_area_email,
+	COALESCE(cac.COMPANY_AREA_PROCUREMENT_PURCHASING_PHONE, false) as procurement_purchasing_area_phone,
+    COALESCE(ca.COMPANY_AREA_SUPPLY_CHAIN_LOGISTICS, false) as supply_chain_logistics_area,
+    COALESCE(ca.COMPANY_AREA_GENERAL_MANAGEMENT, false) as general_manag_area,
+    COALESCE(ca.COMPANY_AREA_LEGAL, false) as legal_area,
+    COALESCE(ca.COMPANY_AREA_FINANCE, false) as finance_area,
+    COALESCE(ca.COMPANY_AREA_OPERATION_AND_MAINTENANCE, false) as operation_maintenance_area
+--select count(*)
+from company_base c
+inner join content_contenttranslation ccx on ccx.content_id = c.id
+inner join contenttranslation ct on ct.id = ccx.translations_id
+left join company_country cc on cc.content_id = c.id
+left join company_phone cp on cp.company_id = c.id
+left join company_email ce on ce.company_id = c.id
+left join company_areas ca on ca.content_id = c.id
+left join company_area_contact cac on cac.content_id = c.id
+left join company_type ctype on ctype.content_id = c.id--14149
+inner join (select * from company_role where rn = 1)cr on cr.company_content_id = c.id
+group by c.id, c.permalink, c.curationlevel, c.sectors, cc.country, cp.phone, ce.email, ctype.company_type, cr.company_role,
+         ca.COMPANY_AREA_ENGINEERING, cac.COMPANY_AREA_ENGINEERING_EMAIL, cac.COMPANY_AREA_ENGINEERING_PHONE, ca.COMPANY_AREA_PROJECT, cac.COMPANY_AREA_PROJECT_EMAIL, 
+		 cac.COMPANY_AREA_PROJECT_PHONE, ca.COMPANY_AREA_PROCUREMENT_PURCHASING, cac.COMPANY_AREA_PROCUREMENT_PURCHASING_EMAIL, cac.COMPANY_AREA_PROCUREMENT_PURCHASING_PHONE,
+         ca.COMPANY_AREA_SUPPLY_CHAIN_LOGISTICS, ca.COMPANY_AREA_GENERAL_MANAGEMENT, ca.COMPANY_AREA_LEGAL,ca.COMPANY_AREA_FINANCE, ca.COMPANY_AREA_OPERATION_AND_MAINTENANCE

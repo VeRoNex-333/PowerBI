@@ -1,0 +1,113 @@
+create materialized view project_asset_data as
+with project_base as (
+	SELECT 
+		id, permalink, sectors, latitude, longitude, revisiondate
+	from content
+	where contenttype = 'PROJECT' and contentstatus = 'PUBLISHED' and id in (select project_id from project_projectstage where projectstage_id in (
+		select id from projectstage where current = true and 
+			(substage ILIKE 'IN_PRODUCTION_UNDER_DEVELOPMENT' OR substage ILIKE 'IN_OPERATION')
+	))
+),
+tags as (
+	select 
+		ctag.content_id, 
+		string_agg(m2.value, ', ' ) as tags
+	from content_tag as ctag
+	join project_base pb on pb.id = ctag.content_id
+	join maintainable m on m.id = ctag.tag_id
+	join maintainable_maintainabletranslation mm on m.id = mm.maintainable_id
+	join maintainabletranslation m2 on mm.translations_id = m2.id 
+	where m2.translationlanguage = 'en'
+	group by ctag.content_id
+),
+capacity as (
+	select 
+		project_id, 
+		string_agg(concat(maintainable.value, ' ', capacityvalue, ' ', capacityunit), ', ') as final
+	from project_projectcapacity
+	join project_base on project_base.id = project_projectcapacity.project_id
+	join projectcapacity on project_projectcapacity.projectcapacity_id = projectcapacity.id
+	join (
+		select 
+			maintainable_id, value 
+		from maintainable_maintainabletranslation
+		join maintainabletranslation on maintainabletranslation.id = maintainable_maintainabletranslation.translations_id 
+		where translationlanguage = 'en'
+	)maintainable on maintainable.maintainable_id = projectcapacity.tag_id
+	group by project_id
+),
+company_country as (
+    select 
+        cg.content_id,
+        string_agg(DISTINCT
+            case 
+                when g.geographic_area_type in ('LOCALITIES','LOCALITY') then
+                    case 
+                        when gparent.geographic_area_type in ('LOCALITIES','LOCALITY') then gparent.parent_keywork
+                        else gparent.keywork
+                    end
+                else g.keywork
+            end, ', ') as country
+    from content_geographicarea cg
+	join project_base on project_base.id = cg.content_id
+    join geographic_area g on g.keywork = cg.geographicarea
+    left join geographic_area gparent on gparent.keywork = g.parent_keywork
+    group by cg.content_id
+),
+contenttranslation as(
+	select 
+		row_number() over(partition by content_id order by contenttranslation.id desc) as rowno, content_id, title
+	from (select id, title from contenttranslation where translationlevel = 'ORIGINAL')contenttranslation
+	JOIN content_contenttranslation on contenttranslation.id = content_contenttranslation.translations_id
+),
+contactinfo as (
+	select
+		person_id, 
+		string_agg(case when dtype = 'Email' then email end, ', ') as email, 
+		string_agg(case when dtype = 'Phone' then phonenumber end, ', ') as phone,
+		string_agg(case when dtype = 'Fax' then faxnumber end, ', ') as fax,
+		string_agg(case when dtype = 'Linkedin' then url end, ', ') as Linkedin
+	from person_contactinfo
+	join contactinfo on contactinfo.id = person_contactinfo.contactinfo_id
+	group by person_id
+)
+select
+	project.id as project_id, 
+	project_base.permalink as project_permalink, 
+	c1.title as project_name, 
+	COALESCE(project.status, 'BLANK') as project_status,
+	COALESCE(array_to_string(project_base.sectors, ','), '') as project_sector, 
+	COALESCE(company_country.country, '') as project_country,
+	COALESCE(project_base.latitude, 0) as latitude, 
+	COALESCE(project_base.longitude, 0) as longitude,
+	project_base.revisiondate, 
+	DATE_PART('year', AGE(CURRENT_DATE, revisiondate)) * 12 + DATE_PART('month', AGE(CURRENT_DATE, revisiondate)) AS months_since_revision, 
+	COALESCE(project.amount::text, '') as capex,
+	COALESCE(project.lifespan::text, '') as lifespan, 
+	COALESCE(project.ownershiptype, '') as property_type, 
+	COALESCE(project.startdate::text, '') as startdate, 
+	COALESCE(project.sitetype, '') as development_type,
+	COALESCE(tags.tags, '') as topics, 
+	COALESCE(capacity.final, '') as project_type_and_capacity,
+	relatedcontent.related_id as person_id, 
+	person_detail.permalink as person_permalink,
+	c2.title as person_name,
+	person.title, 
+	relatedcontent.positionlevel, 
+	relatedcontent.positionarea,
+	email, 
+	phone, 
+	fax, 
+	linkedin 
+	
+from project_base
+join project on project.id = project_base.id and project.isgroup = false
+join contenttranslation as c1 on c1.content_id = project_base.id and c1.rowno = 1
+left join (select * from relatedcontent where positionarea in ('PROJECT_AREA_PROCUREMENT_PURCHASING', 'PROJECT_AREA_PURCHASING_AND_LOGISTIC', 'PROJECT_AREA_OPERATION_AND_MAINTENANCE', 'PROJECT_AREA_SUPPLY_CHAIN_LOGISTICS'))relatedcontent on relatedcontent.content_id = project_base.id
+left join (select id, permalink from content where contentstatus = 'PUBLISHED' and contenttype = 'PERSON')person_detail on person_detail.id = relatedcontent.related_id
+left join contenttranslation as c2 on person_detail.id = c2.content_id and c2.rowno = 1
+left join tags on tags.content_id = project_base.id
+left join capacity on capacity.project_id = project.id
+left join company_country on company_country.content_id = project_base.id
+left join contactinfo on contactinfo.person_id = person_detail.id
+left join person on person.id = person_detail.id;--123436548
