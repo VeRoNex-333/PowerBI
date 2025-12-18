@@ -1,0 +1,98 @@
+select distinct contenttype from content;
+
+****************************** PROJECT ******************************
+
+********** content **********
+It stores all the project information where contenttype = 'PROJECT'
+
+Q--> select * from content where contenttype = 'PROJECT';--55646
+
+It stores the project with both the status ('PUBLISHED' AND 'DRAFT')
+
+Q--> select COUNT(*) from content where contenttype = 'PROJECT' AND contentstatus = 'PUBLISHED';--10985
+
+Q--> select COUNT(*) from content where contenttype = 'PROJECT' AND contentstatus = 'DRAFT';--44661
+
+
+JOINS:
+	--> content.id = content_contenttranslation.content_id
+	--> content.id = project.id
+	--> content.id = relatedcontent.content_id
+	--> content.id = content_geographicarea.content_id
+	--> content.id = content_tag.content_id
+	--> content.id = content_document.content_id
+	--> content.id = note.content_id
+	--> content.id = project_projectcapacity.project_id
+	--> content.id = project_projectstage.project_id
+	
+SAMPLE QUERY:
+	
+	select
+		content.id as content_id, content.source, content.contentstatus, content.contenttype, content.curationlevel, content.importdate, content.altitude, content.latitude,
+		content.longitude, content.permalink, content.publicationdate, content.lastchangedate, content.sectors, content.geographicareas, project.amount as capex, project.lifespan, 
+		project.ownershiptype as property_type, project.status as project_status, project.substage as current_stage, project.startdate, project.sitetype as development_type, 
+		mainprojecttype, contenttranslation.shortdescription, contenttranslation.title, contenttranslation.translationlanguage, contenttranslation.translationlevel,
+		tags.tags as Topics, capacity.final as project_type_and_capacity
+	from (select * from content where contenttype = 'PROJECT' and contentstatus = 'PUBLISHED' AND PERMALINK = 'xniqzr4zq-changuinola-ii-hydro-plant')content
+	join project on project.id = content.id
+	join content_contenttranslation on content.id = content_contenttranslation.content_id
+	join (select * from contenttranslation where translationlevel = 'ORIGINAL')contenttranslation on contenttranslation.id = content_contenttranslation.translations_id
+	left join (
+			select 
+				ctag.content_id, string_agg(m2.value, ', ' ) as tags
+			from content_tag as ctag
+			inner join maintainable m on m.id = ctag.tag_id
+			inner join maintainable_maintainabletranslation mm on m.id = mm.maintainable_id
+			inner join maintainabletranslation m2 on mm.translations_id = m2.id 
+			where m2.translationlanguage = 'en'
+			group by ctag.content_id
+	)tags on tags.content_id = content.id
+	left join (
+			select 
+				project_id, string_agg(concat(maintainable.value, ' ', capacityvalue, ' ', capacityunit), ', ') as final
+			from project_projectcapacity
+			join projectcapacity on project_projectcapacity.projectcapacity_id = projectcapacity.id
+			join (
+				select 
+					maintainable_id, value 
+				from maintainable_maintainabletranslation
+				join maintainabletranslation on maintainabletranslation.id = maintainable_maintainabletranslation.translations_id 
+				where translationlanguage = 'en'
+			)maintainable on maintainable.maintainable_id = projectcapacity.tag_id
+			group by project_id
+	)capacity on capacity.project_id = project.id
+
+PROJECT DOCUMENT SAMPLE QUERY:
+	
+	select
+		content.id as content_id, content.source, content.contentstatus, content.contenttype, content.curationlevel, content.permalink, content.sectors,
+		content.geographicareas, document_id, document.contenttype, originalfilename, size, title, type, documenttype
+	from (select * from content where contenttype = 'PROJECT' and contentstatus = 'PUBLISHED' and permalink = 'xklqnkxbh-cable-submarino')content
+	join content_document on content.id = content_document.content_id
+	join document on document.id = content_document.document_id
+	
+NOTE SAMPLE QUERY:
+
+	select 
+		*
+	from (select * from content where contenttype = 'PROJECT' AND contentstatus = 'PUBLISHED' and permalink = 'xamzjysi1-parque-eolico-y-solar-thayari')c
+	join note on note.content_id = c.id order by notedate desc
+	
+PROJECT STAGE QUERY:
+
+	SELECT
+		*
+	from (select * from content where contenttype = 'PROJECT' and contentstatus = 'PUBLISHED' and permalink = 'xamzjysi1-parque-eolico-y-solar-thayari')content
+	join project on content.id = project.id
+	join project_projectstage on project_projectstage.project_id = project.id
+	join projectstage on projectstage.id = project_projectstage.projectstage_id
+	
+	** for current stage (cureent = true)
+	
+
+****************************** COMPANY ******************************
+
+
+Que to ask:
+1. what is the source field in content table --> CONNOTATE, CMS, OLD_BNA
+2. what is mainprojecttype in project table
